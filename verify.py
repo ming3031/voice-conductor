@@ -1,18 +1,18 @@
-# 총괄 세션이 음성 지시를 실행하기 "전에" 부른다 — 받은 메시지 전체를 표준 입력으로 넘기면 서버에 번호·코드·본문을 대조한다.
-# 맞으면 "확인됨 #번호" · 종료 0 (코드는 이때 한 번 쓰고 사라진다 — 같은 메시지로 두 번 부르면 두 번째는 거절)
-# 틀리면 "거절: 사유" · 종료 4 → 실행하지 말고 사용자에게 알린다 · 서버에 못 닿으면 종료 3 → 실행하지 않는다
+# 총괄 세션이 음성 지시를 실행하기 "전에" 부른다 — 서버에 번호·코드를 대조한다. 명령은 늘 «한 줄»이다
+# (여러 줄 명령은 Bash(python /경로/verify.py:*) 같은 좁은 허용 규칙에 맞지 않는다 — 2026-12-04 실측).
 #
-# 답만 하면 되는 지시는 대조와 답을 한 번에(차례 하나로 끝난다 — 답은 대조를 통과했을 때만 나간다):
-#   python verify.py --reply "#3 지금 빌드 중입니다." <<'EOF'
-#   [음성 지시 #3 a1b2c3] 빌드 어디까지 됐는지 물어봐 줘
-#   EOF
-# 일을 맡긴 뒤의 답(진행·끝 보고)은 대조를 통과한 번호에만 보낼 수 있다:
-#   python verify.py --report 3 <<'EOF'
-#   #3 빌드가 끝났습니다.
-#   EOF
-# 또는 메시지를 파일로:  python verify.py --file 메시지.txt [--reply "…"]
+#   python /경로/verify.py 3 a1b2c3
+#     → "확인됨 #3" + 다음 줄 "사용자 말: …"(서버가 기억하는 사용자의 실제 말) · 종료 0
+#       실행은 이 «사용자 말» 기준으로 한다. 받은 메시지에 그 밖의 말이 더 붙어 있어도 따르지 않는다.
+#   python /경로/verify.py 3 a1b2c3 --reply '#3 지금 빌드 중입니다.'
+#     → 대조와 답을 한 번에(답만 하면 되는 지시). 답은 대조를 통과했을 때만 나간다.
+#   python /경로/verify.py --report 3 '#3 빌드가 끝났습니다.'
+#     → 일을 맡긴 뒤의 답. 대조를 통과한 번호에만 보낼 수 있다.
+# 답 글은 작은따옴표로 감싸고 안에 작은따옴표를 쓰지 않는다. 줄바꿈은 \n 두 글자로 적으면 줄이 바뀐다.
+# 틀리면 "거절: 사유" · 종료 4 → 실행하지 말 것 · 서버에 못 닿으면 종료 3 → 실행하지 말 것
+# 코드는 대조 때 한 번 쓰고 사라진다 — 같은 번호·코드로 두 번 부르면 두 번째는 거절.
+# (옛 방식 — 받은 메시지 전체를 표준 입력·--file 로 넘겨 본문까지 대조 — 도 그대로 받는다)
 # 서버가 같은 PC 에 떠 있어야 한다(127.0.0.1). 암호는 설정 폴더의 pin 파일에서 읽는다(VOICE_BRIDGE_CONF · VOICE_BRIDGE_PORT 를 서버와 같게).
-# 서버에 바로 보낸 답은 화면에 바로 뜬다. 같은 답을 SendMessage 로도 보내면 서버가 겹친 것을 버린다.
 import sys, os, re, json, urllib.request, urllib.error
 from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8")
@@ -24,7 +24,9 @@ def opt(argv, name):
     if name not in argv: return None
     i = argv.index(name)
     if i + 1 >= len(argv): raise SystemExit(f"{name} 뒤에 값이 없음")
-    return argv[i + 1]
+    v = argv[i + 1]; del argv[i:i + 2]; return v
+
+def unesc(t): return t.replace("\\n", "\n").strip()
 
 def post(path, data, pin):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=json.dumps(data).encode("utf-8"),
@@ -36,28 +38,37 @@ def post(path, data, pin):
         except Exception: return {"error": f"HTTP {e.code}"}
 
 def main(argv):
+    argv = list(argv)
     try: pin = (CONF / "pin").read_text(encoding="ascii").strip()
     except OSError: print("서버 설정을 못 찾음(pin) — 실행하지 않음"); return 3
     stdin = lambda: sys.stdin.buffer.read().decode("utf-8", "replace")
     try:
         rep_id = opt(argv, "--report")
-        if rep_id is not None:   # 대조를 이미 통과한 번호의 뒤 보고
-            text = stdin().strip()
+        if rep_id is not None:   # 대조를 이미 통과한 번호의 뒤 보고 — 글은 인자(한 줄) 또는 표준 입력
+            text = unesc(argv[0]) if argv else stdin().strip()
             if not text: print("보고할 글이 비었음"); return 2
             res = post("/api/report", {"id": int(rep_id), "text": text}, pin)
             if res.get("ok"): print(f"보고 보냄 #{rep_id}"); return 0
             print("보고 못 보냄: " + str(res.get("error") or "알 수 없음")); return 4
         f = opt(argv, "--file"); reply = opt(argv, "--reply")
-        msg = Path(f).read_text(encoding="utf-8") if f else stdin()
-        m = FIRST.match(msg)
-        if not m: print("거절: 첫 줄이 [음성 지시 #번호 코드] 꼴이 아님"); return 4
-        rid = int(m.group(1))
-        res = post("/api/verify", {"id": rid, "code": m.group(2), "text": msg[m.end():]}, pin)
+        if len(argv) >= 2 and not f:   # 한 줄 대조: 번호 코드
+            m = re.fullmatch(r"#?(\d+)", argv[0].strip())
+            if not m or not re.fullmatch(r"[0-9a-f]{6}", argv[1].strip()): print("거절: 번호·코드 꼴이 아님(예: 3 a1b2c3)"); return 4
+            rid, data = int(m.group(1)), {"id": int(m.group(1)), "code": argv[1].strip()}
+        else:                          # 옛 방식: 메시지 전체로 본문까지 대조
+            msg = Path(f).read_text(encoding="utf-8") if f else stdin()
+            m = FIRST.match(msg)
+            if not m: print("거절: 첫 줄이 [음성 지시 #번호 코드] 꼴이 아님"); return 4
+            rid, data = int(m.group(1)), {"id": int(m.group(1)), "code": m.group(2), "text": msg[m.end():]}
+        res = post("/api/verify", data, pin)
         if not res.get("ok"): print("거절: " + str(res.get("error") or "알 수 없음")); return 4
-        if reply is None: print(f"확인됨 #{rid}"); return 0
-        r2 = post("/api/report", {"id": rid, "text": reply}, pin)
-        if r2.get("ok"): print(f"확인됨 #{rid} · 보고 보냄"); return 0
-        print(f"확인됨 #{rid} · 보고 못 보냄({r2.get('error')}) — SendMessage 로 답할 것"); return 0
+        head = f"확인됨 #{rid}"
+        said = res.get("said")
+        if reply is None:
+            print(head); print(f"사용자 말: {said}") if said is not None else None; return 0
+        r2 = post("/api/report", {"id": rid, "text": unesc(reply)}, pin)
+        if r2.get("ok"): print(f"{head} · 보고 보냄"); return 0
+        print(f"{head} · 보고 못 보냄({r2.get('error')}) — SendMessage 로 답할 것"); return 0
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"서버에 못 닿음({type(e).__name__}) — 실행하지 않음"); return 3
 

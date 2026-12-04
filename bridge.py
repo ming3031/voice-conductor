@@ -179,9 +179,10 @@ class Conductor:
     @staticmethod
     def norm(t):
         return re.sub(r"\s+", "", t or "")
-    def verify(self, rid, code, body):
+    def verify(self, rid, code, body, said=None):
         # 총괄이 실행하기 «전에» 묻는다: 이 번호에 낸 코드인가, 아직 안 썼나, 본문이 사용자가 한 말로 시작하나.
         # 맞으면 그 자리에서 코드를 지운다(한 번만). 틀린 코드는 다섯 번까지 — 넘으면 그 번호의 코드를 버린다.
+        # body 가 None 이면(한 줄 대조 — 번호·코드만) 본문 대조 대신 사용자가 한 말을 said 목록에 담아 돌려준다.
         with self.lock:
             want = self.codes.get(rid)
             if want is None: why = "없거나 이미 쓴 코드"
@@ -189,8 +190,9 @@ class Conductor:
                 self.vtries[rid] = self.vtries.get(rid, 0) + 1
                 if self.vtries[rid] >= 5: self.codes.pop(rid, None); self.texts.pop(rid, None)
                 why = "코드가 맞지 않음"
-            elif not self.norm(body).startswith(self.norm(self.texts.get(rid, ""))): self.codes.pop(rid, None); self.texts.pop(rid, None); why = "본문이 사용자가 한 말과 다름"
+            elif body is not None and not self.norm(body).startswith(self.norm(self.texts.get(rid, ""))): self.codes.pop(rid, None); self.texts.pop(rid, None); why = "본문이 사용자가 한 말과 다름"
             else:
+                if said is not None: said.append(self.texts.get(rid, ""))
                 self.codes.pop(rid, None); self.texts.pop(rid, None); self.vtries.pop(rid, None)
                 if rid in self.pending and self.pending[rid]["state"] != "sent":
                     self.pending[rid]["state"] = "sent"; self.pending[rid]["sent_at"] = time.time(); self._emit("sent", rid, "")
@@ -365,9 +367,9 @@ class H(BaseHTTPRequestHandler):
             if h not in ("127.0.0.1", "localhost"): return self.out(403, {"error": "이 PC 안에서만"})
             try: rid = int(body.get("id")); code = str(body.get("code") or ""); text = body.get("text")
             except (TypeError, ValueError): return self.out(400, {"error": "형식 오류"})
-            if not isinstance(text, str): return self.out(400, {"error": "형식 오류"})
-            ok, why = C.verify(rid, code, text)
-            return self.out(200, {"ok": ok, "error": why})
+            if text is not None and not isinstance(text, str): return self.out(400, {"error": "형식 오류"})
+            said = []; ok, why = C.verify(rid, code, text, said)
+            return self.out(200, {"ok": ok, "error": why, "said": said[0] if ok and said else None})
         if self.path == "/api/report":   # 총괄이 verify.py --reply/--report 로 부른다 — 이 PC 안에서만
             h = (self.headers.get("Host") or "").lower().rsplit(":", 1)[0]
             if h not in ("127.0.0.1", "localhost"): return self.out(403, {"error": "이 PC 안에서만"})
@@ -472,6 +474,9 @@ def selftest():
     i3 = v.ask("가나"); c3 = v.codes[i3]
     for _ in range(5): v.verify(i3, "zzzzzz", "가나")
     ok &= not v.verify(i3, c3, "가나")[0]                                                                             # 다섯 번 틀리면 맞는 코드도 버림
+    i4 = v.ask("빌드 '어디까지' 됐어"); c4 = v.codes[i4]; got = []
+    ok &= v.verify(i4, c4, None, got) == (True, "") and got == ["빌드 '어디까지' 됐어"]                                # 한 줄 대조 — 본문 없이 사용자 말을 돌려준다
+    ok &= v.verify(i4, c4, None) == (False, "없거나 이미 쓴 코드")                                                   # 한 줄 대조도 한 번만
     ok &= v.verify(999, "abcdef", "x") == (False, "없거나 이미 쓴 코드") and v.events[-1]["kind"] == "alert"
     # 기다림 끝내기: 닫고 'drop' 을 알리며 다시 넣지 않는다 · 늦은 답은 보고로만
     g = Conductor(spawn=False); put = []; g.send = lambda text, rid=None: put.append(text); w = g.ask("바")
