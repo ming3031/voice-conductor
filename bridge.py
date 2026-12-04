@@ -79,7 +79,10 @@ def split_results(text):
 class Conductor:
     def __init__(self, spawn=True):
         self.events = []; self.lock = threading.Condition(); self.wlock = threading.RLock(); self.p = None; self.rthread = None
-        self.seq = 0; self.pending = {}; self.hist = []
+        self.spawn = spawn; self.seq = 0; self.pending = {}; self.hist = []
+        if spawn:   # 번호는 재시작해도 이어 간다 — 옛 작업의 늦은 --report 가 같은 번호의 새 지시에 붙지 않게
+            try: self.seq = int((CONF / "seq").read_text(encoding="ascii").strip())
+            except (OSError, ValueError): pass
         self.seen = 0; self.checking = 0.0; self.last_alert = ("", 0); self.evn = 0; self.codes = {}; self.texts = {}; self.relayed = set(); self.vtries = {}; self.verified = {}; self.api_said = {}; self.auth_warned = False
         if spawn: self.start(); threading.Thread(target=self.watch, daemon=True).start()
     def start(self, skip=None):
@@ -188,7 +191,7 @@ class Conductor:
             if want is None: why = "없거나 이미 쓴 코드"
             elif not secrets.compare_digest(str(code).encode("utf-8"), want.encode("utf-8")):
                 self.vtries[rid] = self.vtries.get(rid, 0) + 1
-                if self.vtries[rid] >= 5: self.codes.pop(rid, None); self.texts.pop(rid, None)
+                if self.vtries[rid] >= 5: self.codes.pop(rid, None); self.texts.pop(rid, None); self.vtries.pop(rid, None)
                 why = "코드가 맞지 않음"
             elif body is not None and not self.norm(body).startswith(self.norm(self.texts.get(rid, ""))): self.codes.pop(rid, None); self.texts.pop(rid, None); why = "본문이 사용자가 한 말과 다름"
             else:
@@ -239,6 +242,9 @@ class Conductor:
     def ask(self, text):
         with self.lock:
             self.seq += 1; rid = self.seq; code = secrets.token_hex(3)
+            if self.spawn:
+                try: (CONF / "seq").write_text(str(self.seq), encoding="ascii")
+                except OSError: pass
             self.pending[rid] = {"id": rid, "text": text, "t": time.time(), "state": "new"}
             self.codes[rid] = code; self.codes = dict(list(self.codes.items())[-50:])
             self.texts[rid] = text; self.texts = {k: v for k, v in self.texts.items() if k in self.codes}
