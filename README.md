@@ -107,6 +107,14 @@ claude --name 총괄
    ```
    파일이 없으면 `{ "crossSessionInbound": "accept" }` 한 줄로 만듭니다. 이 설정이 켜지면 같은 PC의 다른 세션이 보낸 메시지도 묻지 않고 받으니, 총괄의 CLAUDE.md 규칙(CONDUCTOR.md)을 꼭 함께 넣으세요.
 
+5. **총괄의 대조 명령 허용 — 둘 중 하나를 고릅니다.** 총괄은 지시마다 `python …/verify.py` 를 실행합니다. 허용 규칙이 없으면 지시마다 허용창이 떠서, 폰으로 지시할 때 `총괄에 전달됨` 에서 멈춥니다.
+   - **가. 매번 직접 허용**: 가장 안전합니다. 대신 PC 앞(또는 폰 클로드 앱)에서 매번 눌러야 합니다. "항상 허용"은 명령 전체를 기억하는데 지시마다 본문이 달라서 다음 지시에는 안 먹습니다.
+   - **나. 총괄 폴더에서만 파이썬 허용**: 총괄 폴더의 `.claude/settings.local.json` 에 넣습니다(전역 설정이 아니라 이 폴더만).
+     ```json
+     { "permissions": { "allow": ["Bash(python:*)"] } }
+     ```
+     ⚠️ 이러면 총괄이 **어떤 파이썬 명령이든** 묻지 않고 실행합니다. 경로까지 좁힌 규칙(`Bash(python …/verify.py:*)`)은 대조 명령이 여러 줄이라 맞지 않았습니다(실측).
+
 - ⚠️ **흔히 막히는 곳**: 총괄 이름을 다르게 지었다면 아래 `local.json` 에 `"target": "그 이름"` 을 넣으세요.
 
 ## 5단계. 서버 켜기
@@ -149,7 +157,7 @@ python bridge.py
 - ✅ **됐을 때**: 위쪽 칩이 `접수` → `총괄에 전달됨` 으로 바뀌고, 잠시 뒤 **보고 카드**에 총괄의 답이 뜹니다. 이것이 첫 성공입니다.
 - ⚠️ **흔히 막히는 곳**
   - `접수` 에서 멈춤 → 중계 세션이 총괄을 못 찾은 것입니다. 총괄 세션 이름이 정확히 `총괄` 인지(또는 `local.json` 의 `target`) 확인하세요.
-  - `총괄에 전달됨` 에서 멈춤 → 총괄 세션이 **허용창**에서 기다리고 있을 수 있습니다. 클로드 앱이나 터미널에서 직접 허용하세요.
+  - `총괄에 전달됨` 에서 멈춤 → 총괄 세션이 **허용창**에서 기다리고 있을 수 있습니다. 클로드 앱이나 터미널에서 직접 허용하세요. 매번 뜬다면 4단계 5번을 보세요.
   - 5분 넘게 답이 없으면 칩이 **답 없음 · 확인 필요** 로 바뀝니다. 같은 말을 다시 하지 말고(총괄이 이미 하고 있으면 두 번 실행됩니다) 총괄 세션을 먼저 보세요. 칩을 누르면 화면의 기다림만 끝냅니다.
   - 총괄 화면에 “메시지를 받을까요” 승인이 떠 있으면 4단계 4번(`crossSessionInbound`)이 빠진 것입니다. 컴퓨터가 둘이면 양쪽 모두에 넣습니다.
 
@@ -192,6 +200,7 @@ tailscale serve status
 ```powershell
 schtasks /Create /SC MINUTE /MO 5 /TN voice-conductor /TR "`"$((Get-Command pythonw).Source)`" `"$PWD\launch.py`""
 ```
+- ⚠️ `pythonw` 를 찾지 못한다고 나오면(파이썬을 가상환경·바로가기로 쓰는 경우) `where.exe python` 으로 나온 폴더에서 `pythonw.exe` 를 찾아 `$((Get-Command pythonw).Source)` 자리에 그 전체 경로를 넣으세요. 등록 확인은 `schtasks /Query /TN voice-conductor`.
 **맥**: 예약 실행은 PATH 가 좁아 `claude` 를 못 찾습니다. 먼저 전체 경로를 확인합니다.
 ```bash
 which python3 claude
@@ -225,6 +234,8 @@ which python3 claude
 ## 환경변수
 
 `VOICE_BRIDGE_PORT`(8787) · `VOICE_BRIDGE_TARGET`(총괄 이름 — `local.json` 보다 먼저) · `VOICE_BRIDGE_LIVE_MODEL`(Gemini Live 모델 이름 — 바뀌면 여기만) · `VOICE_BRIDGE_WATCH`(허용 대기 점검 간격 초, 0이면 끔) · `VOICE_BRIDGE_STALE`(답 없음 표시까지 초, 기본 300) · `VOICE_BRIDGE_CLAUDE`(claude 실행 파일 전체 경로 — 예약 작업처럼 PATH 가 좁을 때) · `VOICE_BRIDGE_HOSTS`(받을 Host 추가, 쉼표 구분) · `VOICE_BRIDGE_NAME`(중계 세션 이름, 기본 voice-bridge — 바꾸면 CONDUCTOR.md 의 이름도 같이) · `VOICE_BRIDGE_CONF`(설정 폴더, 기본 `~/.config/voice-bridge`)
+
+⚠️ `VOICE_BRIDGE_PORT`·`VOICE_BRIDGE_CONF` 를 바꿨다면 **총괄 세션에도 같은 값**을 주어야 합니다. `verify.py` 가 이 둘로 서버와 암호를 찾기 때문입니다. 값이 다르면 대조가 "서버에 못 닿음"으로 멈추거나 다른 서버에 물어 거절됩니다.
 
 ## 쓰다 보면 알게 되는 것
 
